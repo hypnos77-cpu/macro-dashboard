@@ -15,8 +15,11 @@ def get_json(url):
     try:
         with urlopen(url, timeout=30) as response:
             return json.load(response)
-    except Exception:
-        raise RuntimeError("API connection failed") from None
+    except Exception as e:
+        status = getattr(e, "code", "N/A")
+        raise RuntimeError(
+            f"API error: {type(e).__name__}, HTTP status: {status}"
+        ) from None
 
 def fred(series_id):
     params = urlencode({
