@@ -5,11 +5,12 @@ from datetime import datetime, timedelta, timezone
 from urllib.request import urlopen
 from urllib.parse import urlencode
 
-ECOS_KEY = os.environ["ECOS_API_KEY"]
-FRED_KEY = os.environ["FRED_API_KEY"]
+ECOS_KEY = os.environ["ECOS_API_KEY"].strip()
+FRED_KEY = os.environ["FRED_API_KEY"].strip()
 
 now = datetime.now(timezone(timedelta(hours=9)))
-start = now - timedelta(days=200)
+start = now - timedelta(days=730)
+
 
 def get_json(url):
     try:
@@ -20,10 +21,14 @@ def get_json(url):
         detail = ""
         if hasattr(e, "read"):
             try:
-                detail = json.loads(e.read()).get("error_message", "")
+                detail = json.loads(e.read()).get(
+                    "error_message", ""
+                )
                 for key in (FRED_KEY, ECOS_KEY):
                     if key:
-                        detail = detail.replace(key, "[REDACTED]")
+                        detail = detail.replace(
+                            key, "[REDACTED]"
+                        )
             except Exception:
                 detail = ""
         raise RuntimeError(
@@ -46,11 +51,17 @@ def fred(series_id):
 
     data = get_json(url)
 
-    return [
+    rows = [
         {"date": row["date"], "value": float(row["value"])}
         for row in data["observations"]
         if row["value"] != "."
     ]
+
+    if not rows:
+        raise RuntimeError(f"No FRED data: {series_id}")
+
+    return sorted(rows, key=lambda row: row["date"])
+
 
 def ecos(stat_code, cycle, item_code):
     begin = start.strftime("%Y%m%d")
@@ -65,13 +76,85 @@ def ecos(stat_code, cycle, item_code):
     data = get_json(url)
 
     if "StatisticSearch" not in data:
-        raise RuntimeError("ECOS data unavailable")
+        code = data.get("RESULT", {}).get("CODE", "UNKNOWN")
+        raise RuntimeError(
+            f"ECOS error: {stat_code}/{item_code}: {code}"
+        )
+
+    rows = []
+
+    for row in data["StatisticSearch"]["row"]:
+        try:
+            value = float(row["DATA_VALUE"])
+            date = datetime.strptime(
+                row["TIME"], "%Y%m%d"
+            ).strftime("%Y-%m-%d")
+
+            rows.append({
+                "date": date,
+                "value": value
+            })
+        except (ValueError, TypeError):
+            continue
+
+    if not rows:
+        raise RuntimeError(
+            f"No ECOS data: {stat_code}/{item_code}"
+        )
+
+    return sorted(rows, key=lambda row: row["date"])
+
+
+def find_kr_1y():
+    url = (
+        f"https://ecos.bok.or.kr/api/StatisticItemList/"
+        f"{ECOS_KEY}/json/kr/1/1000/817Y002"
+    )
+
+    data = get_json(url)
+
+    rows = data.get(
+        "StatisticItemList", {}
+    ).get("row", [])
+
+    for row in rows:
+        name = row.get("ITEM_NAME", "").replace(" ", "")
+
+        if name in ("국고채(1년)", "국고채1년"):
+            return row["ITEM_CODE"]
+
+    raise RuntimeError("Korean 1Y bond item not found")
+
+
+def spread(long_rows, short_rows):
+    long_map = {
+        row["date"]: row["value"]
+        for row in long_rows
+    }
+
+    short_map = {
+        row["date"]: row["value"]
+        for row in short_rows
+    }
+
+    dates = sorted(
+        set(long_map) & set(short_map)
+    )
+
+    if not dates:
+        raise RuntimeError("No matching spread dates")
 
     return [
-        {"date": row["TIME"], "value": float(row["DATA_VALUE"])}
-        for row in data["StatisticSearch"]["row"]
-        if row["DATA_VALUE"] not in ("", None, "-")
+        {
+            "date": date,
+            "value": round(
+                (long_map[date] - short_map[date]) * 100,
+                2
+            )
+        }
+        for date in dates
     ]
+
 
 series = {
     "us_fed_rate": "DFF",
@@ -89,17 +172,45 @@ result = {
     "indicators": {}
 }
 
+indicators = result["indicators"]
+
 for name, code in series.items():
-    result["indicators"][name] = fred(code)
+    indicators[name] = fred(code)
     print(name, "OK")
 
-result["indicators"]["usd_krw"] = ecos(
-    "731Y001", "D", "0000001"
+kr_series = {
+    "usd_krw": ("731Y001", "D", "0000001"),
+    "kr_base_rate": ("722Y001", "D", "0101000"),
+    "kr_1y": ("817Y002", "D", find_kr_1y()),
+    "kr_3y": ("817Y002", "D", "010200000"),
+    "kr_10y": ("817Y002", "D", "010210000"),
+    "kr_corp_aa_3y": ("817Y002", "D", "010300000")
+}
+
+for name, codes in kr_series.items():
+    indicators[name] = ecos(*codes)
+    print(name, "OK")
+
+indicators["kr_spread"] = spread(
+    indicators["kr_10y"],
+    indicators["kr_1y"]
 )
 
-print("ECOS OK")
+print("kr_spread OK")
+
+indicators["kr_credit_spread"] = spread(
+    indicators["kr_corp_aa_3y"],
+    indicators["kr_3y"]
+)
+
+print("kr_credit_spread OK")
 
 with open("data.json", "w", encoding="utf-8") as file:
-    json.dump(result, file, ensure_ascii=False, indent=2)
+    json.dump(
+        result,
+        file,
+        ensure_ascii=False,
+        indent=2
+    )
 
 print("Data collection completed")
