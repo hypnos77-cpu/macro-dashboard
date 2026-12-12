@@ -17,9 +17,19 @@ def get_json(url):
             return json.load(response)
     except Exception as e:
         status = getattr(e, "code", "N/A")
+        detail = ""
+        if hasattr(e, "read"):
+            try:
+                detail = json.loads(e.read()).get("error_message", "")
+                for key in (FRED_KEY, ECOS_KEY):
+                    if key:
+                        detail = detail.replace(key, "[REDACTED]")
+            except Exception:
+                detail = ""
         raise RuntimeError(
-            f"API error: {type(e).__name__}, HTTP status: {status}"
+            f"API error: HTTP {status}, {detail}"
         ) from None
+
 
 def fred(series_id):
     params = urlencode({
