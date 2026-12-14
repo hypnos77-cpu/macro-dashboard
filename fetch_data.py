@@ -204,7 +204,68 @@ indicators["kr_credit_spread"] = spread(
 )
 
 print("kr_credit_spread OK")
+# US Dollar Index (DXY)
+try:
+    from urllib.request import Request
+    from zoneinfo import ZoneInfo
+    from math import isfinite
 
+    params = urlencode({
+        "period1": int(start.timestamp()),
+        "period2": int(now.timestamp()),
+        "interval": "1d"
+    })
+
+    url = (
+        "https://query1.finance.yahoo.com/v8/"
+        "finance/chart/DX-Y.NYB?" + params
+    )
+
+    request = Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0"}
+    )
+
+    with urlopen(request, timeout=30) as response:
+        dxy_data = json.load(response)
+
+    chart = dxy_data["chart"]["result"][0]
+    timestamps = chart["timestamp"]
+    prices = chart["indicators"]["quote"][0]["close"]
+
+    rows = {}
+
+    for ts, price in zip(timestamps, prices):
+        if price is not None and isfinite(float(price)):
+            date = datetime.fromtimestamp(
+                ts, ZoneInfo("America/New_York")
+            ).strftime("%Y-%m-%d")
+
+            rows[date] = round(float(price), 4)
+
+    if not rows:
+        raise RuntimeError("No DXY data")
+
+    indicators["us_dxy"] = [
+        {"date": date, "value": value}
+        for date, value in sorted(rows.items())
+    ]
+
+    print("us_dxy OK")
+
+except Exception as e:
+    print("us_dxy WARNING:", type(e).__name__)
+
+    try:
+        with open("data.json", encoding="utf-8") as file:
+            previous = json.load(file)
+
+        indicators["us_dxy"] = previous.get(
+            "indicators", {}
+        ).get("us_dxy", [])
+
+    except (OSError, ValueError):
+        indicators["us_dxy"] = []
 with open("data.json", "w", encoding="utf-8") as file:
     json.dump(
         result,
